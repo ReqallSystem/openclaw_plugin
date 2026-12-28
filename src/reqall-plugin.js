@@ -15,9 +15,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractProjectHint, resolveProjectBinding } from '../lib/project-policy.mjs';
-import { ReqallClient, endSubscription, readSettings, resolveApiUrl, sessionLabel } from '../lib/reqall.mjs';
+import { ReqallClient, checkServer, endSubscription, readSettings, resolveApiUrl, sessionLabel } from '../lib/reqall.mjs';
 import {
-  beginTurn, bindProject, delegateNote, newSession, noteReqall, noteWork, reqallCall, saveRequest, statusText, turnContext,
+  beginTurn, bindProject, delegateNote, newSession, noteReqall, noteWork, reqallCall, saveRequest, selectionText, statusText,
+  turnContext,
 } from '../lib/session.mjs';
 
 const HOST = 'OpenClaw';
@@ -46,12 +47,23 @@ export function createReqallPlugin({ env: baseEnv = process.env, fetch: fetchImp
       if (!env.REQALL_PROJECT_NAME?.trim() && typeof cfg.projectName === 'string' && cfg.projectName.trim()) {
         env.REQALL_PROJECT_NAME = cfg.projectName.trim();
       }
+      checkServer(env, api.config?.mcp?.servers?.reqall?.url);
       const reqall = new ReqallClient({ env, ...(fetchImpl ? { fetch: fetchImpl } : {}) });
       const settings = readSettings(env, cfg);
       const guidance = policy();
       const sessions = new Map();
       const parents = new Map(); // delegated session → the session that started it
 
+      // Heartbeat and cron runs share a conversation's key but are nobody's task.
+      const unattended = new Set();
+      const isUnattended = (ctx, runId = ctx.runId) => {
+        if (/heartbeat|cron/i.test(String(ctx.trigger || ''))) {
+          if (runId) unattended.add(runId);
+          if (unattended.size > MAX_SESSIONS) unattended.delete(unattended.values().next().value);
+          return true;
+        }
+        return Boolean(runId) && unattended.has(runId);
+      };
       const keyOf = (ctx = {}) => ctx.sessionKey || ctx.sessionId || '';
       const rootOf = (key) => {
         let root = key;
@@ -68,13 +80,14 @@ export function createReqallPlugin({ env: baseEnv = process.env, fetch: fetchImp
         return state;
       }
       function bind(state, workspaceDir, prompt = '') {
-        state.selected = extractProjectHint(prompt) || state.selected;
-        bindProject(state, resolveProjectBinding(workspaceDir || process.cwd(), env, prompt, state.selected).name);
+        const chosen = selectionText(prompt);
+        state.selected = extractProjectHint(chosen) || state.selected;
+        bindProject(state, resolveProjectBinding(workspaceDir || process.cwd(), env, chosen, state.selected).name);
       }
 
       api.on('before_prompt_build', async (event = {}, ctx = {}) => {
         const key = keyOf(ctx);
-        if (!key || /heartbeat|cron/i.test(String(ctx.trigger || ''))) return undefined;
+        if (!key || isUnattended(ctx)) return undefined;
         const prompt = String(event.currentUserMessage ?? event.prompt ?? '').trim();
         if (prompt.startsWith('[reqall]')) return { appendSystemContext: guidance }; // our own save request
         const root = rootOf(key);
@@ -92,6 +105,7 @@ export function createReqallPlugin({ env: baseEnv = process.env, fetch: fetchImp
       }, { timeoutMs: 15_000 });
 
       api.on('after_tool_call', (event = {}, ctx = {}) => {
+        if (isUnattended(ctx, ctx.runId ?? event.runId)) return;
         const key = keyOf(ctx);
         const root = rootOf(key);
         const state = sessions.get(root);
@@ -103,6 +117,7 @@ export function createReqallPlugin({ env: baseEnv = process.env, fetch: fetchImp
       });
 
       api.on('before_agent_finalize', (event = {}, ctx = {}) => {
+        if (isUnattended(ctx, event.runId ?? ctx.runId)) return undefined;
         const key = event.sessionKey || event.sessionId || keyOf(ctx);
         const state = sessions.get(key);
         if (!state?.project || isDelegate(key) || settings.autoPersist === 'off') return undefined;
@@ -152,7 +167,7 @@ export function createReqallPlugin({ env: baseEnv = process.env, fetch: fetchImp
         handler: async (ctx = {}) => {
           const key = rootOf(keyOf(ctx));
           const state = sessions.get(key) ?? newSession();
-          const reachable = reqall.configured && Boolean(await reqall.listTools({ signal: AbortSignal.timeout(5_000) }));
+          const reachable = await reqall.check({ signal: AbortSignal.timeout(5_000) });
           return {
             text: statusText(state, {
               host: HOST, label: labelOf(key), configured: reqall.configured, reachable, settings, url: resolveApiUrl(env),

@@ -8,13 +8,14 @@ import { fakeReqall, saved, testEnv } from './fake-reqall.mjs';
 const manifest = JSON.parse(readFileSync(new URL('../openclaw.plugin.json', import.meta.url), 'utf8'));
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
-function load({ config = {}, env = {}, reqall = {} } = {}) {
+function load({ config = {}, env = {}, reqall = {}, host = {} } = {}) {
   const fake = fakeReqall(reqall);
   const handlers = {};
   const options = {};
   const commands = {};
   createReqallPlugin({ env: testEnv(env), fetch: fake.fetch }).register({
     pluginConfig: config,
+    config: host,
     on(name, handler, opts) {
       handlers[name] = handler;
       options[name] = opts;
@@ -141,4 +142,21 @@ test('/reqall reports status without a key and when Reqall is down', async () =>
   const down = load({ reqall: { fail: true } });
   assert.match((await down.handlers.before_prompt_build(prompt('Refactor'), ctx)).prependContext, /tell the user that memory was not used/);
   assert.match((await down.commands.reqall.handler(ctx)).text, /could not be reached/);
+});
+
+test('heartbeat and cron runs leave the conversation alone', async () => {
+  const { handlers } = load();
+  await handlers.before_prompt_build(prompt('Implement x'), ctx);
+  const beat = { ...ctx, runId: 'r2', trigger: 'heartbeat' };
+  await handlers.before_prompt_build(prompt('Check in'), beat);
+  handlers.after_tool_call({ toolName: 'exec', params: { command: 'npm run cleanup' } }, { ...ctx, runId: 'r2' });
+  assert.equal(handlers.before_agent_finalize({ ...finalize, runId: 'r2' }, { ...ctx, runId: 'r2' }), undefined);
+  assert.equal(handlers.before_agent_finalize({ ...finalize, runId: 'r3' }, { ...ctx, runId: 'r3' }), undefined, 'nothing was left behind');
+});
+
+test('the key is not sent past the Reqall server the operator configured', async () => {
+  const { handlers, fake } = load({ env: { REQALL_URL: '' }, host: { mcp: { servers: { reqall: { url: 'https://proxy.example.com/custom' } } } } });
+  const { prependContext } = await handlers.before_prompt_build(prompt('Implement x'), ctx);
+  assert.match(prependContext, /has not looked anything up/);
+  assert.equal(fake.calls.length, 0, 'the key goes nowhere else');
 });

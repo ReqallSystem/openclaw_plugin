@@ -123,6 +123,9 @@ wins over the environment variable, except for the project name.
 | `pollIntervalMin` | `REQALL_POLL_INTERVAL_MIN` | `0` | Least minutes between update polls |
 | `projectName` | `REQALL_PROJECT_NAME` (wins) | — | Fixed project |
 
+With a self-hosted `reqall` MCP server, set `REQALL_URL` as well: without it the
+plugin does not know the key belongs there and makes no lookups of its own.
+
 Also from the environment: `REQALL_API_KEY`, `REQALL_URL`,
 `REQALL_WORKSPACE_ROOT`, `REQALL_MACHINE_NAME`.
 
