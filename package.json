@@ -1,6 +1,6 @@
 {
   "name": "@reqall/openclaw-plugin",
-  "version": "2026.10.4",
+  "version": "2026.12.28",
   "description": "Reqall plugin for OpenClaw — persistent semantic memory via MCP, skills, and lifecycle hooks",
   "type": "module",
   "main": "./index.js",
